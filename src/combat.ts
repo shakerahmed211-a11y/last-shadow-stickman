@@ -4,9 +4,9 @@ import type { Sound } from './audio'
 
 export type Input = {down(action: Action): boolean; consume(action: Action): boolean}
 type Strike = { wind: number; active: number; recover: number; reach: number; damage: number; height: number; style: string }
-const jab: Strike = {wind:.09,active:.10,recover:.17,reach:64,damage:11,height:62,style:'light'}
-const chain: Strike[] = [jab,{...jab,wind:.11,reach:76,damage:13},{...jab,wind:.13,reach:89,damage:17,recover:.24}]
-const heavy: Strike = {wind:.23,active:.13,recover:.30,reach:105,damage:28,height:73,style:'heavy'}
+const jab: Strike = {wind:.064,active:.095,recover:.135,reach:69,damage:12,height:62,style:'light'}
+const chain: Strike[] = [jab,{...jab,wind:.077,reach:80,damage:15},{...jab,wind:.092,reach:94,damage:19,recover:.17}]
+const heavy: Strike = {wind:.185,active:.13,recover:.235,reach:111,damage:30,height:73,style:'heavy'}
 const enemyStrike: Record<EnemyKind, Strike> = {
   scout:{wind:.55,active:.13,recover:.54,reach:68,damage:12,height:67,style:'slash'},
   runner:{wind:.31,active:.18,recover:.56,reach:67,damage:12,height:60,style:'rush'},
@@ -24,7 +24,7 @@ export type Fighter = {
   hp: number; max: number; width: number; height: number; grounded: boolean; walk: number
   attack?: Attack; stun: number; invuln: number; shield: number; cycle: number; idle: number
 }
-type Spark = {x:number;y:number;life:number;strong:boolean}
+type Spark = {x:number;y:number;life:number;duration:number;kind:'light'|'heavy'|'parry';dir:number}
 function fighter(kind: Fighter['kind'], id: number, x: number, y: number): Fighter {
   const [hp,,width,height] = kind === 'player' ? [100,0,16,63] : stats[kind]
   return {id,kind,x,y,vy:0,dir:1,hp,max:hp,width,height,grounded:false,walk:0,stun:0,invuln:0,shield:0,cycle:0,idle:0}
@@ -53,7 +53,10 @@ export class Run {
   private dashCooldown = 0
   private combo = 0
   private comboTime = 0
-  private queued = false
+  private attackBuffer = 0
+  private bufferedAttack?: 'light' | 'heavy'
+  private dashBuffer = 0
+  private coyote = 0
   private jumpWindow = 0
   private hazardTime = 0
   private nextId = 1
@@ -169,46 +172,59 @@ export class Run {
     this.guard -= dt
     this.comboTime -= dt
     this.jumpWindow -= dt
+    this.attackBuffer -= dt
+    this.dashBuffer -= dt
+    this.coyote = p.grounded ? .10 : this.coyote - dt
     const direction = Number(input.down('right')) - Number(input.down('left'))
     const light = input.consume('light')
     const strong = input.consume('heavy')
-    const dash = input.consume('dash')
-    if (input.consume('jump')) this.jumpWindow = .13
-    const guarding = input.down('guard')
-    if (guarding && !this.guarding && !p.attack && p.stun <= 0 && this.dash <= 0) this.guard = .115
-    this.guarding = guarding
+    if (light || strong) {
+      this.bufferedAttack = strong ? 'heavy' : 'light'
+      this.attackBuffer = .16
+    }
+    if (input.consume('dash')) this.dashBuffer = .14
+    if (input.consume('jump')) this.jumpWindow = .16
+
+    const guardTap = input.consume('guard')
+    const guarding = guardTap || input.down('guard')
     const ready = p.stun <= 0 && this.dash <= 0
-    if (ready && !p.attack && direction) p.dir = direction
-    if (light && p.attack?.move.style === 'light' && p.attack.age >= .06) this.queued = true
-    if (ready && !p.attack && !guarding && (strong || light || this.queued)) {
-      if (strong) {
+    const canCancel = !p.attack || p.attack.age >= p.attack.move.wind + p.attack.move.active
+    if (ready && canCancel && direction) p.dir = direction
+    if (guarding && (guardTap || !this.guarding) && ready && canCancel) {
+      p.attack = undefined
+      this.guard = .115
+    }
+    this.guarding = guarding
+    if (ready && canCancel && this.dashBuffer > 0 && this.dashCooldown <= 0) {
+      p.attack = undefined
+      this.attackBuffer = 0
+      this.dashBuffer = 0
+      this.dash = .178
+      this.dashCooldown = .47
+      p.invuln = .178
+      p.vy = Math.min(p.vy,0)
+      this.sound('dash')
+    } else if (ready && !p.attack && !guarding && (this.attackBuffer > 0 || input.down('light'))) {
+      if (this.attackBuffer > 0 && this.bufferedAttack === 'heavy') {
         this.start(p,heavy)
         this.comboTime = 0
       } else {
         this.combo = this.comboTime > 0 ? (this.combo + 1) % chain.length : 0
         this.start(p,chain[this.combo])
-        this.comboTime = .65
+        this.comboTime = .59
       }
-      this.queued = false
+      this.attackBuffer = 0
       this.sound('swing')
     }
-    if (ready && dash && this.dashCooldown <= 0 && (!p.attack || p.attack.age > p.attack.move.wind + p.attack.move.active)) {
-      p.attack = undefined
-      this.queued = false
-      this.dash = .205
-      this.dashCooldown = .57
-      p.invuln = .205
-      p.vy = Math.min(p.vy,0)
-      this.sound('dash')
-    }
-    if (ready && p.grounded && this.jumpWindow > 0 && !guarding) {
+    if (ready && this.coyote > 0 && this.jumpWindow > 0 && !guarding) {
       p.vy = -605
       p.grounded = false
+      this.coyote = 0
       this.jumpWindow = 0
       this.sound('jump')
     }
-    const speed = guarding ? 116 : p.attack ? 110 : 295
-    p.walk = this.dash > 0 ? p.dir * 740 : p.stun > 0 ? p.walk * .87 : direction * speed
+    const speed = guarding ? 144 : p.attack ? 158 : 342
+    p.walk = this.dash > 0 ? p.dir * 860 : p.stun > 0 ? p.walk * .87 : direction * speed
   }
 
   private updateEnemy(e: Fighter, dt: number) {
@@ -306,7 +322,7 @@ export class Run {
     target.stun = stun
     target.walk = direction * 108
     if (target.kind !== 'signal' && target.kind !== 'warden' || stun >= .68) target.attack = undefined
-    if (target.id === 0) this.queued = false
+    if (target.id === 0) this.attackBuffer = 0
     if (target.kind === 'signal' && target.hp > 0 && this.phase(target) !== oldPhase) {
       target.attack = undefined
       target.stun = .82
@@ -317,9 +333,11 @@ export class Run {
   }
 
   private impact(target: Fighter,strong: boolean,sound: Sound) {
-    this.freeze = strong ? .062 : .036
-    this.shake = strong ? .145 : .074
-    this.sparks.push({x:target.x,y:target.y-target.height*.60,life:.30,strong})
+    this.freeze = strong ? .048 : .025
+    this.shake = strong ? .15 : .08
+    const kind = sound === 'parry' ? 'parry' : strong ? 'heavy' : 'light'
+    const duration = strong ? .38 : .26
+    this.sparks.push({x:target.x,y:target.y-target.height*.60,life:duration,duration,kind,dir:Math.sign(target.walk) || -target.dir})
     this.sound(sound)
   }
 }

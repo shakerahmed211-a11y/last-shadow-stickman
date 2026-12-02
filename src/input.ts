@@ -7,6 +7,7 @@ export type Action = keyof typeof bindings
 export class Controls {
   private keys = new Set<string>()
   private pointers = new Map<number, Action>()
+  private buttons: HTMLButtonElement[]
   private presses = new Set<Action>()
 
   constructor(root: HTMLElement) {
@@ -19,7 +20,8 @@ export class Controls {
       this.keys.add(event.code)
     })
     window.addEventListener('keyup', event => this.keys.delete(event.code))
-    root.querySelectorAll<HTMLButtonElement>('[data-action]').forEach(button => {
+    this.buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-action]')]
+    this.buttons.forEach(button => {
       const action = button.dataset.action as Action
       button.addEventListener('pointerdown', event => {
         event.preventDefault()
@@ -28,15 +30,31 @@ export class Controls {
         this.pointers.set(event.pointerId, action)
         button.classList.add('held')
       })
+      button.addEventListener('pointermove', event => {
+        const current = this.pointers.get(event.pointerId)
+        if (current !== 'left' && current !== 'right') return
+        const next = document.elementFromPoint(event.clientX, event.clientY)
+          ?.closest<HTMLButtonElement>('[data-action]')?.dataset.action
+        if ((next === 'left' || next === 'right') && next !== current) {
+          this.pointers.set(event.pointerId,next)
+          this.updateHeld()
+        }
+      })
       const release = (event: PointerEvent) => {
         this.pointers.delete(event.pointerId)
-        if (![...this.pointers.values()].includes(action)) button.classList.remove('held')
+        this.updateHeld()
       }
       for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
         button.addEventListener(name, release)
       }
       button.addEventListener('contextmenu', event => event.preventDefault())
     })
+  }
+
+  private updateHeld() {
+    for (const button of this.buttons) {
+      button.classList.toggle('held',[...this.pointers.values()].includes(button.dataset.action as Action))
+    }
   }
 
   down(action: Action) {
@@ -49,6 +67,6 @@ export class Controls {
     this.keys.clear()
     this.pointers.clear()
     this.presses.clear()
-    document.querySelectorAll('.held').forEach(el => el.classList.remove('held'))
+    this.updateHeld()
   }
 }

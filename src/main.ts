@@ -161,11 +161,11 @@ function outcomes(r: Run) {
   persist(save)
 }
 
-const touchTraining = ['الحركة · اضغط زر ▶','القفز · اضغط زر قفز','اضغط خفيفة وكرّرها لسلسلة من ثلاث ضربات','اضغط قوية','اضغط صدّ قبيل الإصابة · زر اندفاع لتفادي الهجوم']
+const touchTraining = ['الحركة · اضغط زر ▶ أو اسحب إليه','القفز · اضغط زر قفز','اضغط مطولًا على خفيفة لسلسلة من ثلاث ضربات','اضغط قوية','اضغط صدّ قبيل الإصابة · زر اندفاع لتفادي الهجوم']
 const training = [
   'الحركة · امشِ إلى اليمين باستخدام D أو →',
   'القفز · اضغط Space أو ↑',
-  'الضربة الخفيفة · اضغط J وكرّرها لسلسلة من ثلاث ضربات',
+  'الضربة الخفيفة · اضغط J مطولًا لسلسلة من ثلاث ضربات',
   'الضربة القوية · اضغط I',
   'الصدّ · اضغط K قبيل الإصابة · الاندفاع Shift أو L',
 ]
@@ -195,7 +195,22 @@ class GameScene extends Phaser.Scene {
   private accumulator = 0
   private ambient = 0
 
-  create() { this.art = new Art(this) }
+  create() {
+    this.art = new Art(this)
+    const screen = el('screen')
+    const resize = () => {
+      const {clientWidth,clientHeight} = screen
+      if (!clientWidth || !clientHeight) return
+      const width = Math.max(1,Math.round(HEIGHT*clientWidth/clientHeight))
+      if (this.scale.width === width) return
+      this.scale.resize(width,HEIGHT)
+      this.art.resize(width)
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(screen)
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN,()=>observer.disconnect())
+    resize()
+  }
 
   update(_time: number,delta: number) {
     const dt = Math.min(delta/1000,.05)

@@ -10,6 +10,7 @@ export class Art {
   private scenery: Phaser.GameObjects.Graphics
   private field: Phaser.GameObjects.Graphics
   private camera = 0
+  private width = WIDTH
   private previous?: Run
   private skylineKey = ''
   constructor(scene: Phaser.Scene) {
@@ -17,13 +18,18 @@ export class Art {
     this.field = scene.add.graphics()
   }
 
+  resize(width: number) {
+    this.width = width
+    this.skylineKey = ''
+  }
+
   draw(run: Run | undefined, time: number, reduced: boolean, shake: number) {
     const level = run?.level ?? levels[0]
     if (run !== this.previous) {
       this.previous = run
-      this.camera = run ? Math.max(0,run.player.x-365) : 0
+      this.camera = run ? Math.max(0,run.player.x-this.width*.38) : 0
     }
-    if (run) this.camera = Math.min(level.width-WIDTH,Math.max(0,run.player.x-365))
+    if (run) this.camera = Math.max(0,Math.min(level.width-this.width,run.player.x-this.width*.38))
     const x = this.camera
     const backdropTime = reduced ? 0 : time
     const key = [run?.index ?? -1,Math.round(x/2),Math.floor(backdropTime*18)].join('/')
@@ -40,15 +46,26 @@ export class Art {
     if (!reduced && run.dash > 0) {
       for (let i = 3; i > 0; i--) this.drawFighter(run.player,x+run.player.dir*i*18,run.clock,.11+i*.025)
     }
-    this.drawFighter(run.player,x,run.clock,1,run.guarding,run.dash > 0,this.field,run.guard > 0)
+    this.drawFighter(run.player,x,run.clock,1,run.guarding,run.dash > 0,this.field,run.guard > 0,reduced)
     for (const spark of run.sparks) {
-      const age = 1-spark.life/.30
-      g.lineStyle(spark.strong ? 2.5 : 1.5,spark.strong ? 0xffee9f : 0xa9ffeb,1-age)
-      for (let i=0;i<(reduced?4:10);i++) {
+      const age = 1-spark.life/spark.duration
+      const opacity = 1-age
+      const heavy = spark.kind === 'heavy'
+      const color = spark.kind === 'parry' ? 0x8cf4ff : heavy ? 0xffab62 : 0x9dffe6
+      const px = spark.x-x, py = spark.y
+      g.fillStyle(color,opacity*.18).fillCircle(px,py,reduced ? 12 : 9+age*35)
+      g.fillStyle(0xf3ffff,opacity*.82).fillCircle(px,py,reduced ? 3 : 3+opacity*6)
+      if (!reduced) {
+        g.lineStyle(heavy ? 3 : 1.5,color,opacity*.56)
+          .strokeEllipse(px,py,16+age*(heavy?151:92),10+age*75)
+      }
+      for (let i=0;i<(reduced?4:heavy?19:12);i++) {
         const theta = i*2.399
-        const length = 8+age*(25+n(i)*32)
-        const px = spark.x-x, py = spark.y
-        g.lineBetween(px+Math.cos(theta)*length,py+Math.sin(theta)*length,px+Math.cos(theta)*(length+11),py+Math.sin(theta)*(length+11))
+        const length = 7+age*(25+n(i)*54)
+        const dx = Math.cos(theta), dy = Math.sin(theta)
+        const drift = reduced ? 0 : spark.dir*age*29
+        g.lineStyle(1+n(i+34)*2.4,i%3===0 ? 0xf6ffff : color,opacity)
+          .lineBetween(px+dx*length+drift,py+dy*length,px+dx*(length+9+opacity*13)+drift,py+dy*(length+9+opacity*13))
       }
     }
   }
@@ -59,9 +76,9 @@ export class Art {
     const high = Phaser.Display.Color.IntegerToColor(level.sky)
     for (let y=0;y<HEIGHT;y+=9) {
       const {r, g:green, b} = Phaser.Display.Color.Interpolate.ColorWithColor(low,high,HEIGHT,y)
-      g.fillStyle(Phaser.Display.Color.GetColor(r,green,b)).fillRect(0,y,WIDTH,9)
+      g.fillStyle(Phaser.Display.Color.GetColor(r,green,b)).fillRect(0,y,this.width,9)
     }
-    const sun = index === -1 ? 291 : 730
+    const sun = this.width * (index === -1 ? .28 : .76)
     for (let i=16;i>0;i--) {
       g.fillStyle(level.color,.023)
       g.fillCircle(sun,174,55+i*8)
@@ -72,7 +89,7 @@ export class Art {
       const spacing = [79,101,135][layer]
       const parallax = camera*[.13,.25,.43][layer]
       const first = Math.floor(parallax/spacing)-1
-      for (let i=first;i<first+WIDTH/spacing+3;i++) {
+      for (let i=first;i<first+this.width/spacing+3;i++) {
         const seed = 9+i*11+layer*113+index*230
         const x = i*spacing-parallax
         const w = spacing*(.66+n(seed)*.33)
@@ -95,11 +112,11 @@ export class Art {
         g.lineStyle(1,level.color,.27).lineBetween(x+17,104,x+17,446)
         g.fillStyle(level.color,.5).fillRect(x+3,125,11,3)
       }
-      g.fillStyle(0x101525).fillRect(0,87,WIDTH,22)
-      g.lineStyle(2,level.color,.32).lineBetween(0,110,WIDTH,110)
+      g.fillStyle(0x101525).fillRect(0,87,this.width,22)
+      g.lineStyle(2,level.color,.32).lineBetween(0,110,this.width,110)
     }
     if (index === 4) {
-      const x = 605-camera*.30
+      const x = this.width*.63-camera*.30
       g.lineStyle(2,level.color,.47).strokeTriangle(x,102,x-113,444,x+113,444)
       for (let y=160;y<440;y+=31) {
         const w=(y-102)*.33
@@ -108,16 +125,16 @@ export class Art {
       g.fillStyle(level.color,.85).fillCircle(x,102,6)
     }
     for (let i=0;i<55;i++) {
-      const x = (n(i)*WIDTH+time*(45+n(i+6)*65))%WIDTH
+      const x = (n(i)*this.width+time*(45+n(i+6)*65))%this.width
       const y = (n(i+87)*HEIGHT+time*160)%HEIGHT
       g.lineStyle(1,level.color,.11+n(i+9)*.14).lineBetween(x,y,x-8,y-17)
     }
     if (index === -1) {
-      g.fillStyle(0x0a1124).fillRect(0,430,WIDTH,110)
-      g.lineStyle(1,level.color,.62).lineBetween(0,430,WIDTH,430)
-      for (let i=-12;i<=12;i++) g.lineStyle(1,level.color,.13).lineBetween(291+i*32,430,291+i*80,540)
-      for (const y of [442,460,487,526]) g.lineStyle(1,level.color,.16).lineBetween(0,y,WIDTH,y)
-      const hero = {kind:'player',x:270,y:428,dir:1,height:143,walk:0} as Fighter
+      g.fillStyle(0x0a1124).fillRect(0,430,this.width,110)
+      g.lineStyle(1,level.color,.62).lineBetween(0,430,this.width,430)
+      for (let i=-12;i<=12;i++) g.lineStyle(1,level.color,.13).lineBetween(sun+i*32,430,sun+i*80,540)
+      for (const y of [442,460,487,526]) g.lineStyle(1,level.color,.16).lineBetween(0,y,this.width,y)
+      const hero = {kind:'player',x:sun,y:428,dir:1,height:143,walk:0} as Fighter
       this.drawFighter(hero,0,time,1,false,false,g)
     }
   }
@@ -127,9 +144,16 @@ export class Art {
     for (const p of run.level.platforms) {
       const x=p.start-camera, w=p.end-p.start
       g.fillStyle(0x0b1326).fillRect(x,p.y,w,p.y === 447 ? 95 : 17)
-      g.fillStyle(color,.12).fillRect(x,p.y+3,w,6)
+      g.fillStyle(color,.16).fillRect(x,p.y+3,w,8)
+      g.fillStyle(color,.08).fillRect(x,p.y+11,w,13)
+      if (p.y === 447) {
+        const left=Math.max(0,x), right=Math.min(this.width,x+w)
+        for (const row of [21,35,55,81]) {
+          g.lineStyle(1,color,.10).lineBetween(left,p.y+row,right,p.y+row)
+        }
+      }
       g.lineStyle(2,color,.73).lineBetween(x,p.y,x+w,p.y)
-      for (let d=10;d<w;d+=42) if (x+d > -10 && x+d < WIDTH) {
+      for (let d=10;d<w;d+=42) if (x+d > -10 && x+d < this.width) {
         g.lineStyle(1,color,.17).lineBetween(x+d,p.y+7,x+d-5,p.y+14)
       }
     }
@@ -159,21 +183,46 @@ export class Art {
     }
   }
 
-  private drawFighter(f: Fighter,camera: number,time: number,alpha=1,parry=false,dashing=false,g=this.field,perfect=false) {
+  private drawFighter(f: Fighter,camera: number,time: number,alpha=1,parry=false,dashing=false,g=this.field,perfect=false,reduced=false) {
     const x=f.x-camera, y=f.y, scale=f.height/63, dir=f.dir
     const player=f.kind==='player'
     const color=player ? 0x9effef : f.kind==='runner' ? 0xffba66 : f.kind==='armored' ? 0xeba4ff : 0xff7397
     const a=f.attack
     const wind=!!a && a.age<a.move.wind
     const active=!!a && a.age>=a.move.wind && a.age<a.move.wind+a.move.active
-    const stride=Math.abs(f.walk)>5 ? Math.sin(time*16)*12 : 4
+    const stride=Math.abs(f.walk)>5 ? Math.sin(time*19)*13 : 4
     const lean=dashing ? 17 : active ? 12 : wind ? -6 : 0
     const arm=active ? 27 : wind ? -17 : 12
     const segments = [
       [0,-22,-stride-7,0],[0,-22,stride+7,0],
       [0,-22,lean,-44],[lean,-42,lean+arm,-36],[lean,-42,lean-13,-34],
     ]
-    if (a && (wind && !player || active)) {
+    if (a && active && player) {
+      const progress = (a.age-a.move.wind)/a.move.active
+      const strong = a.move.style === 'heavy'
+      const sweep = (strong ? 1.4 : .9)*Math.PI
+      const lead = -Math.PI*.72 + progress*sweep
+      const opacity = (1-progress*.75)*alpha
+      const radius = a.move.reach*(strong ? .82 : .88)
+      const cy = y-(strong ? 32 : 34)
+      const cx = x-dir*8
+      const arc = (weight: number, tint: number, brightness: number) => {
+        g.lineStyle(weight,tint,opacity*brightness)
+        g.beginPath()
+        for (let i=0;i<=12;i++) {
+          const at = lead - (strong ? 1.60 : 1.17)*(1-i/12)
+          const px = cx + dir*Math.cos(at)*radius
+          const py = cy + Math.sin(at)*radius*.52
+          if (i===0) g.moveTo(px,py)
+          else g.lineTo(px,py)
+        }
+        g.strokePath()
+      }
+      if (!reduced) arc(strong ? 21 : 13,strong ? 0xfab052 : 0x42eac7,.16)
+      arc(strong ? 7 : 4,strong ? 0xffba70 : color,.7)
+      arc(1.7,0xf5ffff,.93)
+    }
+    if (a && !player && (wind || active)) {
       const left=dir>0 ? x : x-a.move.reach
       g.fillStyle(wind?0xffbd60:color,(wind?.10:.18)*alpha).fillRect(left,y-a.move.height,a.move.reach,a.move.height-4)
       g.lineStyle(wind?1:2,wind?0xffbd60:color,.67*alpha).lineBetween(left,y-a.move.height,left+a.move.reach,y-a.move.height)
