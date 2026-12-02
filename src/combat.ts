@@ -1,0 +1,325 @@
+import { levels, type EnemyKind } from './levels'
+import type { Action } from './input'
+import type { Sound } from './audio'
+
+export type Input = {down(action: Action): boolean; consume(action: Action): boolean}
+type Strike = { wind: number; active: number; recover: number; reach: number; damage: number; height: number; style: string }
+const jab: Strike = {wind:.09,active:.10,recover:.17,reach:64,damage:11,height:62,style:'light'}
+const chain: Strike[] = [jab,{...jab,wind:.11,reach:76,damage:13},{...jab,wind:.13,reach:89,damage:17,recover:.24}]
+const heavy: Strike = {wind:.23,active:.13,recover:.30,reach:105,damage:28,height:73,style:'heavy'}
+const enemyStrike: Record<EnemyKind, Strike> = {
+  scout:{wind:.55,active:.13,recover:.54,reach:68,damage:12,height:67,style:'slash'},
+  runner:{wind:.31,active:.18,recover:.56,reach:67,damage:12,height:60,style:'rush'},
+  armored:{wind:.69,active:.15,recover:.86,reach:92,damage:19,height:75,style:'slam'},
+  warden:{wind:.44,active:.18,recover:.57,reach:98,damage:18,height:78,style:'slash'},
+  signal:{wind:.49,active:.16,recover:.57,reach:107,damage:19,height:89,style:'slash'},
+}
+const stats: Record<EnemyKind, [number,number,number,number]> = {
+  scout:[32,121,16,57], runner:[36,216,15,57], armored:[61,108,20,66],
+  warden:[115,169,23,81], signal:[190,182,27,93],
+}
+export type Attack = { move: Strike; age: number; hit: Set<number> }
+export type Fighter = {
+  id: number; kind: EnemyKind | 'player'; x: number; y: number; vy: number; dir: number
+  hp: number; max: number; width: number; height: number; grounded: boolean; walk: number
+  attack?: Attack; stun: number; invuln: number; shield: number; cycle: number; idle: number
+}
+type Spark = {x:number;y:number;life:number;strong:boolean}
+function fighter(kind: Fighter['kind'], id: number, x: number, y: number): Fighter {
+  const [hp,,width,height] = kind === 'player' ? [100,0,16,63] : stats[kind]
+  return {id,kind,x,y,vy:0,dir:1,hp,max:hp,width,height,grounded:false,walk:0,stun:0,invuln:0,shield:0,cycle:0,idle:0}
+}
+
+export class Run {
+  level
+  player: Fighter
+  enemies: Fighter[] = []
+  clock = 0
+  elapsed: number
+  score: number
+  wave: number
+  checkpoint: number
+  engaged = false
+  training: number
+  outcome: 'play' | 'dead' | 'clear' = 'play'
+  notice = ''
+  noticeTime = 0
+  dash = 0
+  guard = 0
+  guarding = false
+  sparks: Spark[] = []
+  freeze = 0
+  shake = 0
+  private dashCooldown = 0
+  private combo = 0
+  private comboTime = 0
+  private queued = false
+  private jumpWindow = 0
+  private hazardTime = 0
+  private nextId = 1
+  private entryScore: number
+  private waveScore: number
+
+  constructor(readonly index: number, checkpoint: number, elapsed: number, score: number, private sound: (s: Sound) => void) {
+    this.level = levels[index]
+    this.wave = this.checkpoint = checkpoint
+    this.elapsed = elapsed
+    this.score = this.entryScore = this.waveScore = score
+    this.training = index === 0 ? 0 : 5
+    const x = checkpoint > 0 || this.level.waves[checkpoint]?.checkpoint ? this.level.waves[checkpoint].gate - 88 : 125
+    this.player = fighter('player',0,x,447)
+    this.player.grounded = true
+    this.say(this.level.title,1.8)
+  }
+
+  retry() { return new Run(this.index,this.checkpoint,this.elapsed,this.waveScore,this.sound) }
+  get nextScore() { return this.score + Math.round(this.player.hp * 3) + 250 }
+  get checkpointScore() { return this.checkpoint ? this.waveScore : this.entryScore }
+  get boss() { return this.enemies.find(e => e.hp > 0 && (e.kind === 'warden' || e.kind === 'signal')) }
+  phase(e: Fighter) { return e.kind === 'signal' ? e.hp > 130 ? 1 : e.hp > 64 ? 2 : 3 : 1 }
+
+  say(message: string, duration = 4.0) { this.notice = message; this.noticeTime = duration }
+
+  hazardPhase(offset: number) {
+    const t = (this.clock + offset) % 3.35
+    return t < .86 ? 'warn' : t < 1.60 ? 'active' : 'off'
+  }
+
+  step(dt: number, input: Input) {
+    if (this.outcome !== 'play') return
+    this.elapsed += dt
+    this.shake = Math.max(0,this.shake-dt)
+    this.freeze -= dt
+    if (this.freeze > 0) return
+    this.clock += dt
+    this.noticeTime -= dt
+    this.hazardTime -= dt
+    this.sparks = this.sparks.filter(s => (s.life -= dt) > 0)
+    const p = this.player
+    this.updatePlayer(dt,input)
+    const nextWave = this.level.waves[this.wave]
+    if (this.training === 5 && !this.engaged && nextWave && p.x >= nextWave.gate - 30) {
+      if (nextWave.checkpoint) {
+        this.checkpoint = this.wave
+        this.waveScore = this.score
+        p.hp = 100
+      }
+      this.engaged = true
+      this.enemies = nextWave.enemies.map(([kind,x]) => fighter(kind,this.nextId++,x,447))
+      for (const enemy of this.enemies) if (enemy.kind === 'armored') enemy.shield = .9
+      this.say(nextWave.intro,5)
+      this.sound('warn')
+    }
+    const barrier = this.engaged ? Math.min(this.level.width - 20,Math.max(...nextWave.enemies.map(([,x])=>x)) + 250) : this.level.width - 15
+    this.move(p,dt,this.training < 5 ? 640 : barrier)
+    if (this.training < 5) {
+      const checks = [p.x > 195,!p.grounded && p.vy < 0,p.attack?.move.style === 'light',p.attack?.move.style === 'heavy',this.guarding]
+      if (checks[this.training]) this.training++
+    }
+    this.resolve(p,this.enemies)
+    for (const e of this.enemies) {
+      if (e.hp <= 0) continue
+      this.updateEnemy(e,dt)
+      this.move(e,dt,barrier)
+      this.resolve(e,[p])
+      if (e.y > 570) { e.hp = 0; this.score += 50 }
+    }
+    if (this.engaged && this.enemies.every(e => e.hp <= 0)) {
+      this.wave++
+      this.engaged = false
+      p.hp = Math.min(100,p.hp + 22)
+      this.say('الطريق مفتوح · استعدت جزءًا من صحتك')
+      this.sound('clear')
+    }
+    for (const hazard of this.level.hazards) {
+      const inZone = p.x + p.width > hazard.start && p.x - p.width < hazard.end
+      if (this.hazardTime <= 0 && inZone && this.hazardPhase(hazard.offset) === 'active' &&
+          (hazard.type === 'press' ? p.y > 230 : p.y > 413) && p.invuln <= 0) {
+        this.hazardTime = .65
+        this.hurt(p,17,0)
+      }
+    }
+    if (p.y > 555 || p.hp <= 0) {
+      p.hp = 0
+      this.outcome = 'dead'
+    } else if (p.x >= this.level.width - 63 && this.wave === this.level.waves.length) {
+      this.outcome = 'clear'
+      this.sound('clear')
+    }
+  }
+
+  private start(f: Fighter, move: Strike) { f.attack = {move,age:0,hit:new Set()} }
+
+  private advance(f: Fighter, dt: number) {
+    f.stun -= dt
+    f.invuln -= dt
+    f.shield -= dt
+    f.idle -= dt
+    if (!f.attack) return
+    const a = f.attack
+    a.age += dt
+    if (a.age >= a.move.wind + a.move.active + a.move.recover) f.attack = undefined
+  }
+
+  private updatePlayer(dt: number, input: Input) {
+    const p = this.player
+    this.advance(p,dt)
+    this.dash -= dt
+    this.dashCooldown -= dt
+    this.guard -= dt
+    this.comboTime -= dt
+    this.jumpWindow -= dt
+    const direction = Number(input.down('right')) - Number(input.down('left'))
+    const light = input.consume('light')
+    const strong = input.consume('heavy')
+    const dash = input.consume('dash')
+    if (input.consume('jump')) this.jumpWindow = .13
+    const guarding = input.down('guard')
+    if (guarding && !this.guarding && !p.attack && p.stun <= 0 && this.dash <= 0) this.guard = .115
+    this.guarding = guarding
+    const ready = p.stun <= 0 && this.dash <= 0
+    if (ready && !p.attack && direction) p.dir = direction
+    if (light && p.attack?.move.style === 'light' && p.attack.age >= .06) this.queued = true
+    if (ready && !p.attack && !guarding && (strong || light || this.queued)) {
+      if (strong) {
+        this.start(p,heavy)
+        this.comboTime = 0
+      } else {
+        this.combo = this.comboTime > 0 ? (this.combo + 1) % chain.length : 0
+        this.start(p,chain[this.combo])
+        this.comboTime = .65
+      }
+      this.queued = false
+      this.sound('swing')
+    }
+    if (ready && dash && this.dashCooldown <= 0 && (!p.attack || p.attack.age > p.attack.move.wind + p.attack.move.active)) {
+      p.attack = undefined
+      this.queued = false
+      this.dash = .205
+      this.dashCooldown = .57
+      p.invuln = .205
+      p.vy = Math.min(p.vy,0)
+      this.sound('dash')
+    }
+    if (ready && p.grounded && this.jumpWindow > 0 && !guarding) {
+      p.vy = -605
+      p.grounded = false
+      this.jumpWindow = 0
+      this.sound('jump')
+    }
+    const speed = guarding ? 116 : p.attack ? 110 : 295
+    p.walk = this.dash > 0 ? p.dir * 740 : p.stun > 0 ? p.walk * .87 : direction * speed
+  }
+
+  private updateEnemy(e: Fighter, dt: number) {
+    const previous = e.attack
+    this.advance(e,dt)
+    if (previous && !e.attack) {
+      e.idle = e.kind === 'runner' ? .25 : .38
+      if (e.kind === 'armored') e.shield = 1.05
+    }
+    const p = this.player
+    const distance = Math.abs(p.x-e.x)
+    e.walk = 0
+    if (e.stun > 0) return
+    if (e.attack) {
+      const a = e.attack
+      if (a.age >= a.move.wind && a.age < a.move.wind + a.move.active && ['rush','sweep'].includes(a.move.style)) {
+        e.walk = e.dir * (a.move.style === 'rush' ? 490 : 320)
+      }
+      return
+    }
+    e.dir = p.x >= e.x ? 1 : -1
+    const kind = e.kind as EnemyKind
+    if (e.idle > 0) return
+    const base = enemyStrike[kind]
+    let move = base
+    if (kind === 'warden' && e.cycle % 2) move = {...base,wind:.64,active:.23,reach:135,style:'sweep',height:40}
+    if (kind === 'signal' && this.phase(e) === 2) move = {...base,wind:.65,active:.22,reach:170,style:'beam',height:37}
+    if (kind === 'signal' && this.phase(e) === 3) {
+      move = e.cycle % 2 ? {...base,wind:.40,active:.21,reach:105,style:'rush'} : {...base,wind:.72,reach:145,style:'slam',height:110}
+    }
+    if (distance <= move.reach + (move.style === 'rush' ? 58 : -8) && Math.abs(e.y-p.y) < 117) {
+      if (kind === 'armored' && e.cycle === 0) e.shield = .34
+      e.cycle++
+      this.start(e,move)
+      this.sound('warn')
+    } else {
+      e.walk = e.dir * stats[kind][1]
+      const next = e.x + e.dir * (e.width + 9)
+      if (e.grounded && !this.level.platforms.some(surface => next >= surface.start && next <= surface.end && surface.y <= e.y + 9)) e.walk = 0
+    }
+  }
+
+  private move(f: Fighter, dt: number, limit: number) {
+    f.x = Math.min(limit,Math.max(17,f.x+f.walk*dt))
+    const oldY = f.y
+    f.vy += (f.id === 0 && this.dash > 0 ? 150 : 1500) * dt
+    f.y += f.vy * dt
+    f.grounded = false
+    if (f.vy < 0) return
+    const landing = this.level.platforms.filter(s => f.x + 9 > s.start && f.x - 9 < s.end && oldY <= s.y && f.y >= s.y)
+      .sort((a,b)=>a.y-b.y)[0]
+    if (landing) { f.y = landing.y; f.vy = 0; f.grounded = true }
+  }
+
+  private resolve(source: Fighter, targets: Fighter[]) {
+    const a = source.attack
+    if (!a || a.age < a.move.wind || a.age >= a.move.wind + a.move.active) return
+    for (const target of targets) {
+      if (a.hit.has(target.id) || target.hp <= 0 || target.invuln > 0) continue
+      const offset = (target.x - source.x) * source.dir
+      if (offset + target.width < 4 || offset - target.width > a.move.reach ||
+          target.y < source.y - a.move.height || target.y - target.height > source.y - 4) continue
+      a.hit.add(target.id)
+      const frontal = (source.x - target.x) * target.dir >= -3
+      if (target.id === 0 && frontal && this.guarding && !target.attack && target.stun <= 0) {
+        if (this.guard > 0) {
+          source.stun = .68
+          source.attack = undefined
+          source.shield = 0
+          target.hp = Math.min(100,target.hp + 6)
+          this.score += 100
+          this.say('صدّ مثالي! +١٠٠ · استعدت ٦ صحة',2.1)
+          this.impact(target,true,'parry')
+        } else {
+          this.hurt(target,Math.ceil(a.move.damage * .24),source.dir,.12)
+        }
+        continue
+      }
+      if (target.kind === 'armored' && frontal && target.shield > 0) {
+        if (a.move.style !== 'heavy') { this.impact(target,false,'parry'); continue }
+        target.shield = 0
+        this.score += 60
+        this.say('كسر الدفاع! +٦٠',2.1)
+        this.hurt(target,a.move.damage,source.dir,.70)
+        continue
+      }
+      this.hurt(target,a.move.damage,source.dir,a.move.style === 'heavy' ? .36 : .15)
+    }
+  }
+
+  private hurt(target: Fighter, amount: number, direction: number, stun = .23) {
+    const oldPhase = this.phase(target)
+    target.hp = Math.max(0,target.hp-amount)
+    target.invuln = target.id === 0 ? .42 : .095
+    target.stun = stun
+    target.walk = direction * 108
+    if (target.kind !== 'signal' && target.kind !== 'warden' || stun >= .68) target.attack = undefined
+    if (target.id === 0) this.queued = false
+    if (target.kind === 'signal' && target.hp > 0 && this.phase(target) !== oldPhase) {
+      target.attack = undefined
+      target.stun = .82
+      this.say(this.phase(target) === 2 ? 'المرحلة الثانية · اقفز فوق نبضة الإشارة.' : 'المرحلة الثالثة · انقضاض وصاعقة بالتناوب.',4)
+    }
+    if (target.hp === 0 && target.id !== 0) this.score += target.kind === 'signal' ? 1100 : target.kind === 'warden' ? 650 : 150
+    this.impact(target,amount >= 17,amount >= 17 ? 'heavy' : 'impact')
+  }
+
+  private impact(target: Fighter,strong: boolean,sound: Sound) {
+    this.freeze = strong ? .062 : .036
+    this.shake = strong ? .145 : .074
+    this.sparks.push({x:target.x,y:target.y-target.height*.60,life:.30,strong})
+    this.sound(sound)
+  }
+}
