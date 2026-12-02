@@ -30,7 +30,7 @@ npm run build
 npm run preview
 ```
 
-يحتوي `src/combat.ts` على محاكاة القتال بزمن ثابت، و`src/levels.ts` على المراحل والموجات، و`src/art.ts` على رسوم Phaser، و`src/main.ts` على الواجهة وحلقة اللعبة. الأصوات مركّبة عبر Web Audio في `src/audio.ts`.
+يحتوي `src/combat.ts` على محاكاة القتال بزمن ثابت، و`src/levels.ts` على المراحل والموجات، و`src/rig.ts` على مفاصل المقاتلين ومسارات القبضة، و`src/art.ts` على رسوم Phaser، و`src/main.ts` على الواجهة وحلقة اللعبة. الأصوات مركّبة عبر Web Audio في `src/audio.ts`.
 
 ## النشر على GitHub Pages
 

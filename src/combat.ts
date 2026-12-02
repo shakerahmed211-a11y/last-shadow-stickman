@@ -1,12 +1,14 @@
 import { levels, type EnemyKind } from './levels'
 import type { Action } from './input'
 import type { Sound } from './audio'
+import { strideLength, strikePose } from './rig'
 
 export type Input = {down(action: Action): boolean; consume(action: Action): boolean}
-type Strike = { wind: number; active: number; recover: number; reach: number; damage: number; height: number; style: string }
-const jab: Strike = {wind:.064,active:.095,recover:.135,reach:69,damage:12,height:62,style:'light'}
-const chain: Strike[] = [jab,{...jab,wind:.077,reach:80,damage:15},{...jab,wind:.092,reach:94,damage:19,recover:.17}]
-const heavy: Strike = {wind:.185,active:.13,recover:.235,reach:111,damage:30,height:73,style:'heavy'}
+type Motion = 'jab' | 'hook' | 'finish' | 'heavy'
+type Strike = { motion?: Motion; wind: number; active: number; recover: number; reach: number; damage: number; height: number; style: string }
+const jab: Strike = {wind:.064,active:.095,recover:.135,reach:69,damage:12,height:62,style:'light',motion:'jab'}
+const chain: Strike[] = [jab,{...jab,wind:.077,reach:80,damage:15,motion:'hook'},{...jab,wind:.092,reach:94,damage:19,recover:.17,motion:'finish'}]
+const heavy: Strike = {wind:.185,active:.13,recover:.235,reach:111,damage:30,height:73,style:'heavy',motion:'heavy'}
 const enemyStrike: Record<EnemyKind, Strike> = {
   scout:{wind:.55,active:.13,recover:.54,reach:68,damage:12,height:67,style:'slash'},
   runner:{wind:.31,active:.18,recover:.56,reach:67,damage:12,height:60,style:'rush'},
@@ -22,12 +24,14 @@ export type Attack = { move: Strike; age: number; hit: Set<number> }
 export type Fighter = {
   id: number; kind: EnemyKind | 'player'; x: number; y: number; vy: number; dir: number
   hp: number; max: number; width: number; height: number; grounded: boolean; walk: number
+  gait: number; gaitBlend: number; gaitDir: number; gaitSpeed: number; landing: number; push: number
+  reaction?: {kind:'light'|'heavy'|'break';left:number;duration:number;dir:number}
   attack?: Attack; stun: number; invuln: number; shield: number; cycle: number; idle: number
 }
-type Spark = {x:number;y:number;life:number;duration:number;kind:'light'|'heavy'|'parry';dir:number}
-function fighter(kind: Fighter['kind'], id: number, x: number, y: number): Fighter {
+type Spark = {x:number;y:number;life:number;duration:number;kind:'light'|'heavy'|'parry'|'dust';dir:number}
+export function fighter(kind: Fighter['kind'], id: number, x: number, y: number): Fighter {
   const [hp,,width,height] = kind === 'player' ? [100,0,16,63] : stats[kind]
-  return {id,kind,x,y,vy:0,dir:1,hp,max:hp,width,height,grounded:false,walk:0,stun:0,invuln:0,shield:0,cycle:0,idle:0}
+  return {id,kind,x,y,vy:0,dir:1,hp,max:hp,width,height,grounded:false,walk:0,gait:0,gaitBlend:0,gaitDir:1,gaitSpeed:0,landing:0,push:0,stun:0,invuln:0,shield:0,cycle:0,idle:0}
 }
 
 export class Run {
@@ -121,7 +125,13 @@ export class Run {
     }
     this.resolve(p,this.enemies)
     for (const e of this.enemies) {
-      if (e.hp <= 0) continue
+      if (e.hp <= 0) {
+        if (e.reaction) {
+          this.advance(e,dt)
+          this.move(e,dt,barrier)
+        }
+        continue
+      }
       this.updateEnemy(e,dt)
       this.move(e,dt,barrier)
       this.resolve(e,[p])
@@ -158,6 +168,8 @@ export class Run {
     f.invuln -= dt
     f.shield -= dt
     f.idle -= dt
+    f.landing = Math.max(0,f.landing-dt)
+    if (f.reaction && (f.reaction.left -= dt) <= 0) f.reaction = undefined
     if (!f.attack) return
     const a = f.attack
     a.age += dt
@@ -224,7 +236,10 @@ export class Run {
       this.sound('jump')
     }
     const speed = guarding ? 144 : p.attack ? 158 : 342
-    p.walk = this.dash > 0 ? p.dir * 860 : p.stun > 0 ? p.walk * .87 : direction * speed
+    const attack = p.attack
+    const stepIn = attack?.move.motion==='finish' && attack.age >= attack.move.wind &&
+      attack.age < attack.move.wind+attack.move.active*.75
+    p.walk = this.dash > 0 ? p.dir * 860 : p.stun > 0 ? 0 : stepIn ? p.dir*170 : direction*speed
   }
 
   private updateEnemy(e: Fighter, dt: number) {
@@ -268,15 +283,46 @@ export class Run {
   }
 
   private move(f: Fighter, dt: number, limit: number) {
-    f.x = Math.min(limit,Math.max(17,f.x+f.walk*dt))
+    const beforeX = f.x
+    const wasGrounded = f.grounded
+    f.x = Math.min(limit,Math.max(17,f.x+(f.walk+f.push)*dt))
+    f.push *= Math.exp(-dt*9)
     const oldY = f.y
     f.vy += (f.id === 0 && this.dash > 0 ? 150 : 1500) * dt
     f.y += f.vy * dt
     f.grounded = false
-    if (f.vy < 0) return
-    const landing = this.level.platforms.filter(s => f.x + 9 > s.start && f.x - 9 < s.end && oldY <= s.y && f.y >= s.y)
-      .sort((a,b)=>a.y-b.y)[0]
-    if (landing) { f.y = landing.y; f.vy = 0; f.grounded = true }
+    const landing = f.vy < 0 ? undefined : this.level.platforms.filter(s =>
+      f.x + 9 > s.start && f.x - 9 < s.end && oldY <= s.y && f.y >= s.y
+    ).sort((a,b)=>a.y-b.y)[0]
+    if (landing) {
+      if (!wasGrounded && f.vy > 135) {
+        f.landing = .19
+        this.dust(f.x,landing.y,Math.sign(f.walk) || f.dir)
+      }
+      f.y = landing.y
+      f.vy = 0
+      f.grounded = true
+    }
+
+    const dx=f.x-beforeX
+    const speed=f.grounded && f.walk && f.stun <= 0 ? dx/dt : 0
+    const direction=Math.sign(speed)*f.dir
+    if (Math.abs(f.gaitSpeed)>170 && (Math.abs(speed)<20 || Math.sign(f.gaitSpeed)!==Math.sign(speed)) && wasGrounded && f.grounded) {
+      this.dust(f.x+Math.sign(f.gaitSpeed)*10,f.y,-Math.sign(f.gaitSpeed))
+    }
+    if (direction && direction!==f.gaitDir) {
+      f.gaitDir=direction
+      f.gait=.25
+    }
+    f.gaitSpeed=speed
+    f.gait=(f.gait+Math.abs(speed)*dt/(strideLength*f.height/63))%1
+    const blendTarget=Math.abs(speed)>12 ? 1 : 0
+    f.gaitBlend += Math.max(-dt*12,Math.min(dt*12,blendTarget-f.gaitBlend))
+  }
+
+  private dust(x:number,y:number,dir:number) {
+    const duration=.24
+    this.sparks.push({x,y,dir,kind:'dust',duration,life:duration})
   }
 
   private resolve(source: Fighter, targets: Fighter[]) {
@@ -288,6 +334,11 @@ export class Run {
       if (offset + target.width < 4 || offset - target.width > a.move.reach ||
           target.y < source.y - a.move.height || target.y - target.height > source.y - 4) continue
       a.hit.add(target.id)
+      const wrist = strikePose(source,a).hand
+      const contactX = source.x+source.dir*Math.max(4,offset-target.width)
+      const top = Math.max(target.y-target.height,source.y-a.move.height)
+      const bottom = Math.min(target.y,source.y-4)
+      const contactY = Math.max(top,Math.min(bottom,source.y+wrist.y*source.height/63))
       const frontal = (source.x - target.x) * target.dir >= -3
       if (target.id === 0 && frontal && this.guarding && !target.attack && target.stun <= 0) {
         if (this.guard > 0) {
@@ -297,31 +348,38 @@ export class Run {
           target.hp = Math.min(100,target.hp + 6)
           this.score += 100
           this.say('صدّ مثالي! +١٠٠ · استعدت ٦ صحة',2.1)
-          this.impact(target,true,'parry')
+          this.impact(contactX,contactY,-source.dir,'parry')
         } else {
-          this.hurt(target,Math.ceil(a.move.damage * .24),source.dir,.12)
+          this.hurt(target,Math.ceil(a.move.damage * .24),source.dir,.12,'light',contactX,contactY)
         }
         continue
       }
       if (target.kind === 'armored' && frontal && target.shield > 0) {
-        if (a.move.style !== 'heavy') { this.impact(target,false,'parry'); continue }
+        if (a.move.style !== 'heavy') { this.impact(contactX,contactY,source.dir,'impact'); continue }
         target.shield = 0
         this.score += 60
         this.say('كسر الدفاع! +٦٠',2.1)
-        this.hurt(target,a.move.damage,source.dir,.70)
+        this.hurt(target,a.move.damage,source.dir,.70,'break',contactX,contactY)
         continue
       }
-      this.hurt(target,a.move.damage,source.dir,a.move.style === 'heavy' ? .36 : .15)
+      const heavy = a.move.style==='heavy' || a.move.style==='slam'
+      const finish = a.move.motion==='finish'
+      this.hurt(target,a.move.damage,source.dir,heavy ? .36 : finish ? .24 : .15,heavy || finish ? 'heavy' : 'light',contactX,contactY)
+
     }
   }
 
-  private hurt(target: Fighter, amount: number, direction: number, stun = .23) {
+  private hurt(target: Fighter, amount: number, direction: number, stun = .23,
+    kind: 'light'|'heavy'|'break' = 'heavy', x = target.x, y = target.y-target.height*.60) {
     const oldPhase = this.phase(target)
     target.hp = Math.max(0,target.hp-amount)
     target.invuln = target.id === 0 ? .42 : .095
     target.stun = stun
-    target.walk = direction * 108
-    if (target.kind !== 'signal' && target.kind !== 'warden' || stun >= .68) target.attack = undefined
+    target.walk = 0
+    target.push = direction*(kind==='light' ? 78 : kind==='break' ? 165 : 285)
+    const reactionTime = target.hp === 0 ? Math.max(.29,stun) : stun
+    target.reaction = {kind,dir:direction,left:reactionTime,duration:reactionTime}
+    if (target.hp === 0 || (target.kind !== 'signal' && target.kind !== 'warden') || stun >= .68) target.attack = undefined
     if (target.id === 0) this.attackBuffer = 0
     if (target.kind === 'signal' && target.hp > 0 && this.phase(target) !== oldPhase) {
       target.attack = undefined
@@ -329,15 +387,15 @@ export class Run {
       this.say(this.phase(target) === 2 ? 'المرحلة الثانية · اقفز فوق نبضة الإشارة.' : 'المرحلة الثالثة · انقضاض وصاعقة بالتناوب.',4)
     }
     if (target.hp === 0 && target.id !== 0) this.score += target.kind === 'signal' ? 1100 : target.kind === 'warden' ? 650 : 150
-    this.impact(target,amount >= 17,amount >= 17 ? 'heavy' : 'impact')
+    this.impact(x,y,direction,kind==='light' ? 'impact' : kind==='break' || amount>=25 ? 'heavy' : 'impact',kind!=='light' && (amount>=25 || kind==='break'))
   }
 
-  private impact(target: Fighter,strong: boolean,sound: Sound) {
+  private impact(x:number,y:number,dir:number,sound:Sound,strong=sound==='parry') {
     this.freeze = strong ? .048 : .025
-    this.shake = strong ? .15 : .08
+    this.shake = strong ? .15 : .065
     const kind = sound === 'parry' ? 'parry' : strong ? 'heavy' : 'light'
-    const duration = strong ? .38 : .26
-    this.sparks.push({x:target.x,y:target.y-target.height*.60,life:duration,duration,kind,dir:Math.sign(target.walk) || -target.dir})
+    const duration = strong ? .38 : .24
+    this.sparks.push({x,y,dir,life:duration,duration,kind})
     this.sound(sound)
   }
 }

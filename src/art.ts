@@ -1,6 +1,7 @@
 import Phaser from 'phaser'
 import { levels, type Level } from './levels'
-import type { Fighter, Run } from './combat'
+import { fighter, type Fighter, type Run } from './combat'
+import { pose, strikePose } from './rig'
 
 export const WIDTH = 960
 export const HEIGHT = 540
@@ -42,20 +43,33 @@ export class Art {
     g.setPosition(j, j*.35)
     if (!run) return
     this.drawTerrain(run,x)
-    for (const enemy of run.enemies) if (enemy.hp > 0) this.drawFighter(enemy,x,run.clock)
-    if (!reduced && run.dash > 0) {
-      for (let i = 3; i > 0; i--) this.drawFighter(run.player,x+run.player.dir*i*18,run.clock,.11+i*.025)
+    for (const enemy of run.enemies) {
+      const opacity = enemy.hp>0 ? 1 : Math.min(1,(enemy.reaction?.left ?? 0)*5)
+      if (opacity>0) this.drawFighter(enemy,x,opacity,enemy.shield>0,false,this.field,false,reduced)
     }
-    this.drawFighter(run.player,x,run.clock,1,run.guarding,run.dash > 0,this.field,run.guard > 0,reduced)
+    if (!reduced && run.dash > 0) {
+      for (let i = 3; i > 0; i--) this.drawFighter(run.player,x+run.player.dir*i*18,.11+i*.025,false,true)
+    }
+    this.drawFighter(run.player,x,1,run.guarding,run.dash > 0,this.field,run.guard > 0,reduced)
     for (const spark of run.sparks) {
       const age = 1-spark.life/spark.duration
       const opacity = 1-age
+      if (spark.kind==='dust') {
+        if (!reduced) {
+          for (let i=0;i<6;i++) {
+            const distance = (11+n(i+1)*31)*age
+            g.fillStyle(run.level.color,opacity*.19)
+              .fillCircle(spark.x-x+spark.dir*distance+(i-2.5)*5,spark.y-2-age*(3+n(i+5)*15),2+age*4)
+          }
+        }
+        continue
+      }
       const heavy = spark.kind === 'heavy'
       const color = spark.kind === 'parry' ? 0x8cf4ff : heavy ? 0xffab62 : 0x9dffe6
       const px = spark.x-x, py = spark.y
       g.fillStyle(color,opacity*.18).fillCircle(px,py,reduced ? 12 : 9+age*35)
       g.fillStyle(0xf3ffff,opacity*.82).fillCircle(px,py,reduced ? 3 : 3+opacity*6)
-      if (!reduced) {
+      if (!reduced && spark.kind!=='light') {
         g.lineStyle(heavy ? 3 : 1.5,color,opacity*.56)
           .strokeEllipse(px,py,16+age*(heavy?151:92),10+age*75)
       }
@@ -134,8 +148,10 @@ export class Art {
       g.lineStyle(1,level.color,.62).lineBetween(0,430,this.width,430)
       for (let i=-12;i<=12;i++) g.lineStyle(1,level.color,.13).lineBetween(sun+i*32,430,sun+i*80,540)
       for (const y of [442,460,487,526]) g.lineStyle(1,level.color,.16).lineBetween(0,y,this.width,y)
-      const hero = {kind:'player',x:sun,y:428,dir:1,height:143,walk:0} as Fighter
-      this.drawFighter(hero,0,time,1,false,false,g)
+      const hero = fighter('player',0,sun,428)
+      hero.height = 143
+      hero.grounded = true
+      this.drawFighter(hero,0,1,false,false,g)
     }
   }
 
@@ -183,72 +199,83 @@ export class Art {
     }
   }
 
-  private drawFighter(f: Fighter,camera: number,time: number,alpha=1,parry=false,dashing=false,g=this.field,perfect=false,reduced=false) {
+  private drawFighter(f: Fighter,camera: number,alpha=1,guarding=false,dashing=false,g=this.field,perfect=false,reduced=false) {
     const x=f.x-camera, y=f.y, scale=f.height/63, dir=f.dir
+    if (x< -190 || x>this.width+190) return
     const player=f.kind==='player'
     const color=player ? 0x9effef : f.kind==='runner' ? 0xffba66 : f.kind==='armored' ? 0xeba4ff : 0xff7397
     const a=f.attack
     const wind=!!a && a.age<a.move.wind
     const active=!!a && a.age>=a.move.wind && a.age<a.move.wind+a.move.active
-    const stride=Math.abs(f.walk)>5 ? Math.sin(time*19)*13 : 4
-    const lean=dashing ? 17 : active ? 12 : wind ? -6 : 0
-    const arm=active ? 27 : wind ? -17 : 12
-    const segments = [
-      [0,-22,-stride-7,0],[0,-22,stride+7,0],
-      [0,-22,lean,-44],[lean,-42,lean+arm,-36],[lean,-42,lean-13,-34],
-    ]
-    if (a && active && player) {
-      const progress = (a.age-a.move.wind)/a.move.active
-      const strong = a.move.style === 'heavy'
-      const sweep = (strong ? 1.4 : .9)*Math.PI
-      const lead = -Math.PI*.72 + progress*sweep
-      const opacity = (1-progress*.75)*alpha
-      const radius = a.move.reach*(strong ? .82 : .88)
-      const cy = y-(strong ? 32 : 34)
-      const cx = x-dir*8
-      const arc = (weight: number, tint: number, brightness: number) => {
-        g.lineStyle(weight,tint,opacity*brightness)
-        g.beginPath()
-        for (let i=0;i<=12;i++) {
-          const at = lead - (strong ? 1.60 : 1.17)*(1-i/12)
-          const px = cx + dir*Math.cos(at)*radius
-          const py = cy + Math.sin(at)*radius*.52
-          if (i===0) g.moveTo(px,py)
-          else g.lineTo(px,py)
-        }
-        g.strokePath()
-      }
-      if (!reduced) arc(strong ? 21 : 13,strong ? 0xfab052 : 0x42eac7,.16)
-      arc(strong ? 7 : 4,strong ? 0xffba70 : color,.7)
-      arc(1.7,0xf5ffff,.93)
+    const rig=pose(f,guarding,dashing)
+    const worldX=(px:number)=>x+px*dir*scale
+    const worldY=(py:number)=>y+py*scale
+    const line = (from:{x:number;y:number},to:{x:number;y:number},width:number,tint:number,opacity=alpha) => {
+      g.lineStyle(width*scale,tint,opacity).lineBetween(worldX(from.x),worldY(from.y),worldX(to.x),worldY(to.y))
+    }
+    const limb = (from:{x:number;y:number},joint:{x:number;y:number},to:{x:number;y:number},front:boolean) => {
+      const strength=front?alpha:alpha*.64
+      line(from,joint,6,0x070c1c,strength)
+      line(joint,to,6,0x070c1c,strength)
+      line(from,joint,3,color,strength)
+      line(joint,to,3,color,strength)
+      g.fillStyle(color,strength).fillCircle(worldX(joint.x),worldY(joint.y),1.65*scale)
     }
     if (a && !player && (wind || active)) {
       const left=dir>0 ? x : x-a.move.reach
       g.fillStyle(wind?0xffbd60:color,(wind?.10:.18)*alpha).fillRect(left,y-a.move.height,a.move.reach,a.move.height-4)
       g.lineStyle(wind?1:2,wind?0xffbd60:color,.67*alpha).lineBetween(left,y-a.move.height,left+a.move.reach,y-a.move.height)
     }
-    g.fillStyle(0x040814,.55*alpha).fillEllipse(x,y+1,42*scale,9*scale)
-    for (const [x1,y1,x2,y2] of segments) {
-      g.lineStyle(7*scale,0x070c1c,alpha).lineBetween(x+x1*dir*scale,y+y1*scale,x+x2*dir*scale,y+y2*scale)
-      g.lineStyle(3*scale,color,alpha).lineBetween(x+x1*dir*scale,y+y1*scale,x+x2*dir*scale,y+y2*scale)
+    if (a && active && player) {
+      const heavy = a.move.motion==='heavy'
+      const tint = heavy?0xffba70:color
+      const end=a.age
+      const start=Math.max(a.move.wind*.62,end-(heavy?.087:.056))
+      let previous=strikePose(f,a,start).hand
+      const samples=reduced?4:9
+      for (let i=1;i<=samples;i++) {
+        const t=i/samples
+        const hand=strikePose(f,a,start+(end-start)*t).hand
+        if (!reduced) line(previous,hand,(heavy?14:9)*t,tint,.16*t)
+        line(previous,hand,(heavy?5:3.5)*t,tint,.76*t)
+        if (heavy) line(previous,hand,1.3*t,0xf5ffff,.9*t)
+        previous=hand
+      }
     }
-    const head=x+lean*dir*scale
-    g.fillStyle(0x0b1325,alpha).fillCircle(head,y-53*scale,10*scale)
-    g.lineStyle(2*scale,color,alpha).strokeCircle(head,y-53*scale,10*scale)
-    g.lineStyle(2*scale,0xecfffe,alpha).lineBetween(head,y-54*scale,head+8*dir*scale,y-54*scale)
-    if (player) {
-      g.lineStyle(2*scale,color,.68*alpha).lineBetween(x+lean*dir*scale,y-43*scale,x-(15+Math.abs(stride))*dir*scale,y-35*scale)
+
+    if (f.grounded) g.fillStyle(0x040814,.55*alpha).fillEllipse(x,y+1,42*scale,9*scale)
+    for (const [i,leg] of rig.feet.entries()) {
+      limb(leg.hip,leg.knee,leg.ankle,i===1)
+      line(leg.ankle,{x:leg.ankle.x+6,y:leg.ankle.y},3,color,i===1?alpha:alpha*.64)
     }
-    if (parry || f.shield > 0) {
-      g.lineStyle(2,parry?0xb7fff1:0xd2a8ff,perfect ? 1 : .66).strokeEllipse(x+dir*9,y-31*scale,39*scale,55*scale)
+    limb(rig.shoulders[0],rig.elbows[0],rig.wrists[0],false)
+    line(rig.pelvis,rig.chest,8,0x070c1c)
+    line(rig.pelvis,rig.chest,4.2,color)
+    line(rig.shoulders[0],rig.shoulders[1],3.2,color)
+    limb(rig.shoulders[1],rig.elbows[1],rig.wrists[1],true)
+    for (const [i,wrist] of rig.wrists.entries()) {
+      const radius=active && i===1 ? 5.6 : a || guarding ? 3.9 : 2.7
+      const strength=i===1?alpha:alpha*.64
+      const wx=worldX(wrist.x), wy=worldY(wrist.y)
+      g.fillStyle(0x080f21,strength).fillCircle(wx,wy,(radius+1)*scale)
+      if (active && i===1) g.fillStyle(a?.move.motion==='heavy'?0xffce91:color,strength).fillCircle(wx,wy,radius*scale)
+      else g.lineStyle(1.55*scale,color,strength).strokeCircle(wx,wy,radius*scale)
+    }
+    const headX=worldX(rig.head.x), headY=worldY(rig.head.y)
+    g.fillStyle(0x0b1325,alpha).fillCircle(headX,headY,9.5*scale)
+    g.lineStyle(2*scale,color,alpha).strokeCircle(headX,headY,9.5*scale)
+    g.lineStyle(2*scale,0xecfffe,alpha).lineBetween(headX,headY-1.5*scale,headX+8*dir*scale,headY-1.5*scale)
+    if (player) line(rig.chest,{x:rig.chest.x-18-8*f.gaitBlend,y:rig.chest.y+7},2,color,.68*alpha)
+    if ((guarding && !a) || f.shield > 0) {
+      g.lineStyle(2,player?0xb7fff1:0xd2a8ff,perfect ? 1 : .61).strokeEllipse(x+dir*13,y-34*scale,35*scale,52*scale)
     }
     if (wind && !player) {
-      g.fillStyle(0xffce78).fillCircle(head,y-72*scale,3.5)
-      g.lineStyle(1,0xffce78,.65).strokeCircle(head,y-72*scale,7)
+      g.fillStyle(0xffce78).fillCircle(headX,headY-17*scale,3.5)
+      g.lineStyle(1,0xffce78,.65).strokeCircle(headX,headY-17*scale,7)
     }
-    if (!player && f.kind!=='warden' && f.kind!=='signal') {
-      g.fillStyle(0x101627).fillRect(x-19,y-74,38,3)
-      g.fillStyle(color).fillRect(x-19,y-74,38*f.hp/f.max,3)
+    if (!player && f.hp>0 && f.kind!=='warden' && f.kind!=='signal') {
+      g.fillStyle(0x101627).fillRect(x-19,y-77,38,3)
+      g.fillStyle(color).fillRect(x-19,y-77,38*f.hp/f.max,3)
     }
   }
 }
