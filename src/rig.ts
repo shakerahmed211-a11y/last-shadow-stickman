@@ -8,16 +8,18 @@ const clamp = (t:number) => Math.max(0,Math.min(1,t))
 const smooth = (t:number) => { const u=clamp(t); return u*u*(3-2*u) }
 
 export const strideLength = 100
+export const recovery = (a:Attack) =>
+  a.move.recover+a.fatigue+(a.move.motion==='heavy' && a.hit.size===0 ? .11 : 0)
 type StrikePose = { hand:Point; lean:number; drop:number }
 const rest: StrikePose = {hand:point(14,-26),lean:0,drop:0}
 
 // The same wrist path drives the fighter drawing, the trail, and the contact height.
 export function strikePose(f: Fighter,a: Attack,age=a.age): StrikePose {
-  const reach = a.move.reach/(f.height/63)
   const motion = a.move.motion
   const heavy = motion==='heavy' || a.move.style==='slam'
   const hook = motion==='hook' || a.move.style==='sweep'
   const finish = motion==='finish'
+  const reach=Math.min(a.move.reach/(f.height/63),heavy?73:finish?66:hook?60:52)
   const wind: StrikePose = {
     hand:point(heavy?-22:hook?-19:-8,heavy?-66:hook?-33:-39),
     lean:heavy?-14:-7,drop:heavy?3:0,
@@ -33,7 +35,7 @@ export function strikePose(f: Fighter,a: Attack,age=a.age): StrikePose {
   const between = (from:StrikePose,to:StrikePose,t:number): StrikePose => ({
     hand:blend(from.hand,to.hand,t),lean:mix(from.lean,to.lean,t),drop:mix(from.drop,to.drop,t),
   })
-  const {wind:prep,active,recover} = a.move
+  const {wind:prep,active} = a.move
   if (age < prep*.62) return between(rest,wind,smooth(age/(prep*.62)))
   if (age < prep) {
     const t=smooth((age-prep*.62)/(prep*.38))
@@ -42,7 +44,7 @@ export function strikePose(f: Fighter,a: Attack,age=a.age): StrikePose {
     return pose
   }
   if (age < prep+active) return between(contact,through,smooth((age-prep)/active))
-  return between(through,rest,smooth((age-prep-active)/recover))
+  return between(through,rest,smooth((age-prep-active)/recovery(a)))
 }
 
 function joint(start:Point,end:Point,upper:number,lower:number,bend:number): Point {
@@ -62,21 +64,24 @@ function foot(phase:number,offset:number,direction:number): Point {
   return point(direction*mix(-25,25,smooth(swing)),-Math.sin(Math.PI*swing)*13)
 }
 
-export function pose(f:Fighter, guarding:boolean, dashing:boolean) {
+export function pose(f:Fighter, guarding:boolean, dashing:boolean,time=0) {
   const attack=f.attack ? strikePose(f,f.attack) : undefined
   const broken=f.reaction?.kind==='break'
   const reacting=f.reaction ? smooth(f.reaction.left/f.reaction.duration) : 0
-  const recoil=broken ? reacting*15 : reacting*(f.reaction?.kind==='light'?7:13)
+  const hitHeight=f.reaction?.height ?? .65
+  const recoil=broken ? reacting*15 : reacting*(f.reaction?.kind==='light'?8:17)
+  const fatigue=clamp((40-f.stamina)/40)
+  const breathing=Math.sin(time*(2.6+fatigue*3))*(.6+fatigue*2)
   const running=f.gaitBlend*(attack || guarding || dashing || reacting>.5 ? .25 : 1)
   const landing=1-clamp(f.landing/.19)
   const bend=9*(landing<.25 ? smooth(landing/.25) : 1-smooth((landing-.25)/.75))
   const legMotion=f.grounded ? running : 0
   const legs = [foot(f.gait,.5,f.gaitDir),foot(f.gait,0,f.gaitDir)]
-  const pelvis=point(dashing ? 8 : (attack?.lean ?? 0)*.36,-29+bend+(attack?.drop ?? 0))
+  const pelvis=point(dashing ? 8 : (attack?.lean ?? 0)*.36,-29+bend+(attack?.drop ?? 0)+fatigue*4+breathing)
   const swing=Math.sin(f.gait*Math.PI*2)*running
-  const lean=(attack?.lean ?? (dashing?19:7*running*f.gaitDir))-recoil*f.dir*(f.reaction?.dir ?? 0)
-  const chest=point(pelvis.x+lean*.67,pelvis.y-17+Math.abs(lean)*.09)
-  const head=point(chest.x+lean*.22,chest.y-9)
+  const lean=(attack?.lean ?? (dashing?19:4+9*running*f.gaitDir+fatigue*6))-recoil*f.dir*(f.reaction?.dir ?? 0)
+  const chest=point(pelvis.x+lean*.67,pelvis.y-17+Math.abs(lean)*.13+reacting*(hitHeight<.72?7:2))
+  const head=point(chest.x+lean*.28,chest.y-10)
   const frontShoulder=point(chest.x+(attack?lean*.32:3),chest.y+1)
   const backShoulder=point(chest.x-5,chest.y+3)
   let frontWrist=attack?.hand ?? point(12+12*swing,-25-5*Math.abs(swing)+bend)

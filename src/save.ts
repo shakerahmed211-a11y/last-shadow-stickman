@@ -5,7 +5,7 @@ export type Checkpoint = {stage:number; wave:number; time:number; score:number; 
 export type Result = {time:number; score:number}
 export type Save = {
   unlocked:number; checkpoint?:Checkpoint; stageBest:Record<number,Result>; best?:Result
-  muted:boolean; motion:'system'|'reduce'|'full'; shake:number; touch:'auto'|'on'|'off'
+  muted:boolean; motion:'system'|'reduce'|'full'; shake:number
 }
 
 function record(value: unknown): value is Result {
@@ -15,7 +15,7 @@ function record(value: unknown): value is Result {
 }
 
 export function load(): Save {
-  const defaults: Save = {unlocked:0,stageBest:{},muted:false,motion:'system',shake:1,touch:'auto'}
+  const defaults: Save = {unlocked:0,stageBest:{},muted:false,motion:'system',shake:1}
   try {
     const data: Partial<Save> = JSON.parse(localStorage.getItem(key) ?? '{}')
     if (Number.isInteger(data.unlocked)) defaults.unlocked = Math.max(0,Math.min(levels.length-1,data.unlocked!))
@@ -27,7 +27,6 @@ export function load(): Save {
     if (typeof data.muted === 'boolean') defaults.muted = data.muted
     if (data.motion === 'reduce' || data.motion === 'full') defaults.motion = data.motion
     if (data.shake === 0 || data.shake === .4) defaults.shake = data.shake
-    if (data.touch === 'on' || data.touch === 'off') defaults.touch = data.touch
   } catch { /* Storage may be disabled or contain invalid data. */ }
   return defaults
 }

@@ -18,7 +18,7 @@ export const levels: Level[] = [
   { name:'محطة المترو', title:'آخر قطار', color:0xfead54, sky:0x251929, width:2510,
     platforms:[floor(0,2510),ledge(860,985,365),ledge(1160,1290,365)], hazards:[
       {start:975,end:1160,offset:0,type:'rail'},{start:1670,end:1800,offset:1.4,type:'rail'}], waves:[
-      {gate:550,enemies:[['runner',740]],intro:'العدّاء يقترب بسرعة. راقب ومضته وانتظر لحظة الانقضاض.'},
+      {gate:550,enemies:[['runner',740]],intro:'العدّاء يموّه بوميض أزرق. انتظر ومضته البرتقالية قبل المراوغة.'},
       {gate:1380,enemies:[['scout',1495],['runner',1895]],checkpoint:true,intro:'وميض السكة يسبق مرور التيار. اقفز فوقه.'},
       {gate:2070,enemies:[['runner',2250],['scout',2350]],intro:'الموجة الأخيرة على الرصيف.'},
     ] },

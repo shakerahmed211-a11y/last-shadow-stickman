@@ -8,10 +8,11 @@ import { load, persist, type Checkpoint, type Result, type Save } from './save'
 import './style.css'
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T { return document.getElementById(id) as T }
-const overlay = el('overlay'), hud = el('hud'), touch = el('touch')
-const controls = new Controls(touch), audio = new Audio()
+const overlay = el('overlay'), hud = el('hud')
+const controls = new Controls(el('game'),()=>mode==='playing'), audio = new Audio()
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 const coarse = matchMedia('(any-pointer: coarse)')
+const touchUI = () => coarse.matches || controls.usesTouch
 const save = load()
 audio.muted = save.muted
 let run: Run | undefined
@@ -23,12 +24,12 @@ let finishScore = 0
 const number = new Intl.NumberFormat('ar')
 const timeText = (seconds: number) => [Math.floor(seconds/60),Math.floor(seconds%60)].map(v=>String(v).padStart(2,'0')).join(':')
 const reduced = () => save.motion === 'reduce' || (save.motion === 'system' && motion.matches)
-const showTouch = () => { touch.hidden = mode !== 'playing' || !(save.touch === 'on' || save.touch === 'auto' && coarse.matches) }
-coarse.addEventListener('change',showTouch)
 const keys = '<div class="keys"><span>حركة <kbd>A D / ← →</kbd></span><span>قفز <kbd>Space / ↑</kbd></span><span>خفيفة <kbd>J</kbd></span><span>قوية <kbd>I</kbd></span><span>صدّ <kbd>K</kbd></span><span>اندفاع <kbd>Shift / L</kbd></span><span>إيقاف <kbd>Esc</kbd></span></div>'
+const gestures='<div class="keys"><span>يسار الساحة: اسحب يمينًا أو يسارًا للحركة</span><span>اسحب لأعلى للقفز</span><span>يمين الساحة: انقر لضربة خفيفة</span><span>اسحب لأسفل لضربة قوية</span><span>المس مطولًا للصدّ</span><span>اسحب أفقيًا للاندفاع</span></div>'
 type Choice = [string, (() => void)?, boolean?]
 
 function panel(content: string, choices: Choice[], center = true) {
+  controls.clear()
   overlay.hidden = false
   overlay.classList.toggle('center',center)
   overlay.innerHTML = `<section class="panel">${content}<div class="menu"></div></section>`
@@ -41,7 +42,6 @@ function panel(content: string, choices: Choice[], center = true) {
     if (callback) button.addEventListener('click',callback)
     menu.append(button)
   }
-  showTouch()
 }
 
 function menu() {
@@ -75,20 +75,19 @@ function settings(back: () => void) {
     <label class="setting">كتم الصوت <input id="mute" type="checkbox" ${save.muted?'checked':''}></label>
     <label class="setting">تقليل الحركة <select id="motion"><option value="system">إعداد الجهاز</option><option value="reduce">مفعّل</option><option value="full">متوقف</option></select></label>
     <label class="setting">اهتزاز الكاميرا <select id="shake"><option value="1">عادي</option><option value="0.4">خفيف</option><option value="0">متوقف</option></select></label>
-    <label class="setting">أزرار اللمس <select id="touch-mode"><option value="auto">تلقائي</option><option value="on">عرض دائم</option><option value="off">إخفاء</option></select></label>`,[['رجوع',back,true]])
+`,[['رجوع',back,true]])
   el<HTMLInputElement>('mute').onchange = (event) => {
     save.muted = audio.muted = (event.target as HTMLInputElement).checked
     audio.unlock()
     persist(save)
   }
-  const change = <K extends 'motion'|'shake'|'touch'>(id:string,key:K,parse:(v:string)=>Save[K]) => {
+  const change = <K extends 'motion'|'shake'>(id:string,key:K,parse:(v:string)=>Save[K]) => {
     const field = el<HTMLSelectElement>(id)
     field.value = String(save[key])
     field.onchange = () => { save[key] = parse(field.value); persist(save) }
   }
   change('motion','motion',value=>value as Save['motion'])
   change('shake','shake',Number)
-  change('touch-mode','touch',value=>value as Save['touch'])
 }
 
 let stageStartTime = 0
@@ -111,14 +110,13 @@ function play() {
   overlay.hidden = true
   hud.hidden = false
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-  showTouch()
 }
 
 function pause() {
   if (mode !== 'playing') return
   mode = 'pause'
   controls.clear()
-  panel(`<h2>إيقاف مؤقت</h2>${keys}`,[
+  panel(`<h2>إيقاف مؤقت</h2>${touchUI() ? gestures : keys}`,[
     ['متابعة',play,true],['الإعدادات',()=>settings(()=>{mode='playing';pause()})],['القائمة الرئيسية',menu],
   ])
 }
@@ -161,7 +159,13 @@ function outcomes(r: Run) {
   persist(save)
 }
 
-const touchTraining = ['الحركة · اضغط زر ▶ أو اسحب إليه','القفز · اضغط زر قفز','اضغط مطولًا على خفيفة لسلسلة من ثلاث ضربات','اضغط قوية','اضغط صدّ قبيل الإصابة · زر اندفاع لتفادي الهجوم']
+const touchTraining = [
+  'الحركة · من يسار الساحة اسحب ناحية اليمين واثبت',
+  'القفز · اسحب لأعلى',
+  'الضربة الخفيفة · انقر يمين الساحة',
+  'الضربة القوية · اسحب لأسفل يمين الساحة',
+  'الصدّ · المس مطولًا يمين الساحة · السحب الأفقي للاندفاع',
+]
 const training = [
   'الحركة · امشِ إلى اليمين باستخدام D أو →',
   'القفز · اضغط Space أو ↑',
@@ -172,10 +176,11 @@ const training = [
 function renderHud(r: Run) {
   const health = el<HTMLProgressElement>('hp')
   health.value = r.player.hp
+  el<HTMLProgressElement>('stamina').value = r.player.stamina
   setText('hp-text',`${r.player.hp} / 100`)
   setText('stage',r.level.name)
   setText('objective',r.engaged ? 'اهزم الخصوم' : r.wave>=r.level.waves.length ? 'اتجه نحو المخرج' : 'تابع إلى اليمين')
-  setText('notice',r.training < 5 ? (touch.hidden ? training : touchTraining)[r.training] : r.noticeTime > 0 ? r.notice : '')
+  setText('notice',r.training < 5 ? (touchUI() ? touchTraining : training)[r.training] : r.noticeTime > 0 ? r.notice : '')
   const boss = r.boss
   el('boss').hidden = !boss
   if (!boss) return
@@ -249,4 +254,4 @@ function lostFocus() {
 window.addEventListener('blur',lostFocus)
 document.addEventListener('visibilitychange',()=>{if (document.hidden) lostFocus()})
 menu()
-new Phaser.Game({type:Phaser.CANVAS,parent:'game',width:WIDTH,height:HEIGHT,backgroundColor:'#10182e',scene:GameScene,render:{antialias:true}})
+new Phaser.Game({type:Phaser.CANVAS,input:{keyboard:false,mouse:false,touch:false,gamepad:false},parent:'game',width:WIDTH,height:HEIGHT,backgroundColor:'#10182e',scene:GameScene,render:{antialias:true}})

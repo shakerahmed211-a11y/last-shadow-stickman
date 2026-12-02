@@ -14,7 +14,7 @@
   <section id="screen" aria-label="ساحة اللعبة">
     <div id="game" dir="ltr"></div>
     <div id="hud" hidden>
-      <div class="health"><div><span>الظل</span><b id="hp-text" dir="ltr"></b></div><progress id="hp" max="100" aria-label="صحة الظل"></progress></div>
+      <div class="health"><div><span>الظل</span><b id="hp-text" dir="ltr"></b></div><progress id="hp" max="100" aria-label="صحة الظل"></progress><progress id="stamina" max="100" aria-label="التحمّل"></progress></div>
       <div class="sector"><strong id="stage"></strong><small id="objective"></small></div>
       <button id="pause" class="pause" aria-label="إيقاف مؤقت"><span aria-hidden="true" class="pause-icon"></span></button>
       <div id="boss" class="health boss" hidden><div><span id="boss-name"></span><b id="boss-phase"></b></div><progress id="boss-hp" max="100" aria-label="صحة الزعيم"></progress></div>
@@ -22,10 +22,6 @@
     </div>
     <div id="overlay"></div>
   </section>
-  <div id="touch" dir="ltr" hidden>
-    <div class="touch-group"><button data-action="left" aria-label="يسار">◀</button><button data-action="right" aria-label="يمين">▶</button><button data-action="jump" aria-label="قفز">قفز</button></div>
-    <div class="touch-group"><button data-action="dash">اندفاع</button><button data-action="guard">صدّ</button><button data-action="light">خفيفة</button><button data-action="heavy">قوية</button></div>
-  </div>
   <footer><span>مدينة النيون · برج الإشارة</span><span><kbd>Esc</kbd> إيقاف مؤقت</span></footer>
 </main>
 <script type="module" src="/src/main.ts"></script>
